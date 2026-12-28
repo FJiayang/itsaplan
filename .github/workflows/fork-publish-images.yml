@@ -1,0 +1,181 @@
+name: Fork publish images
+
+# Fork only: builds the four service images and pushes them to the GitHub registry of the
+# repository that runs the workflow, never to the upstream repository. It publishes a
+# four-segment fork version (for example 2.1.0.1); see docs/dev/fork-versioning.md.
+# Each architecture is built on a runner of that architecture and pushed by digest; a second
+# job joins the digests into one tagged manifest.
+on:
+  push:
+    branches: [main]
+    paths: [FORK_VERSION]
+    tags: ['v*.*.*.*']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch, tag or commit to build. Defaults to the selected ref.
+        required: false
+        type: string
+      version:
+        description: The fork version to publish, e.g. 2.1.0.1. Defaults to FORK_VERSION.
+        required: false
+        type: string
+
+concurrency:
+  group: fork-publish-images-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  prepare:
+    name: Resolve version
+    if: github.repository != 'croffasia/itsaplan'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      image_prefix: ${{ steps.resolve.outputs.image_prefix }}
+      should_publish: ${{ steps.resolve.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      # Docker image names are lowercase, and a repository name is not. The values reach the
+      # script through the environment so no event field is interpolated into the shell.
+      - id: resolve
+        env:
+          REPO: ${{ github.repository }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          repo="${REPO,,}"
+          if [[ "$repo" == croffasia/* ]]; then
+            echo "::error::Refusing to publish to the upstream repository."
+            exit 1
+          fi
+          fork_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          upstream="$(jq -r .version package.json)"
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
+            version="${REF_NAME#v}"
+          else
+            version="${INPUT_VERSION:-$(tr -d '[:space:]' < FORK_VERSION)}"
+          fi
+          if [[ ! "$version" =~ $fork_re ]]; then
+            echo "::error::$version is not a four-segment fork version."
+            exit 1
+          fi
+          if [ "${version%.*}" != "$upstream" ]; then
+            echo "::error::Fork version $version does not match upstream package.json version $upstream."
+            exit 1
+          fi
+          {
+            echo "version=$version"
+            echo "image_prefix=$REGISTRY/$repo"
+            echo "should_publish=true"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.service }} ${{ matrix.platform.arch }}
+    needs: prepare
+    if: github.repository != 'croffasia/itsaplan' && needs.prepare.outputs.should_publish == 'true'
+    runs-on: ${{ matrix.platform.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [api, worker, bot, web]
+        platform:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # push-by-digest publishes the layers without a tag: the image is only
+      # reachable by digest until the manifest job names it. The source label links
+      # the package to this repository.
+      - id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: apps/${{ matrix.service }}/Dockerfile
+          platforms: linux/${{ matrix.platform.arch }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+          cache-from: type=gha,scope=fork-${{ matrix.service }}-${{ matrix.platform.arch }}
+          cache-to: type=gha,mode=max,scope=fork-${{ matrix.service }}-${{ matrix.platform.arch }}
+          outputs: type=image,name=${{ needs.prepare.outputs.image_prefix }}-${{ matrix.service }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Keep the digest for the manifest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          ARCH: ${{ matrix.platform.arch }}
+        run: |
+          mkdir -p /tmp/digests
+          echo -n "$DIGEST" > "/tmp/digests/$ARCH"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digest-${{ matrix.service }}-${{ matrix.platform.arch }}
+          path: /tmp/digests/*
+          retention-days: 1
+
+  manifest:
+    name: ${{ matrix.service }} manifest
+    needs: [prepare, build]
+    if: github.repository != 'croffasia/itsaplan' && needs.prepare.outputs.should_publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [api, worker, bot, web]
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: digest-${{ matrix.service }}-*
+          merge-multiple: true
+          path: /tmp/digests
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The exact fork version and latest.
+      - name: Tag the manifest
+        env:
+          IMAGE: ${{ needs.prepare.outputs.image_prefix }}-${{ matrix.service }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          sources=()
+          for digest in /tmp/digests/*; do
+            sources+=("$IMAGE@$(cat "$digest")")
+          done
+          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
