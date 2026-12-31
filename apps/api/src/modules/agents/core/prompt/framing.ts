@@ -120,7 +120,6 @@ function frameDelegation(run: RunForPrompt, titled: string): string {
     `Issue ${titled} of your project has been delegated to you. Carry it out.`,
     'Read the issue for context, then do the work it needs with your tools. Add a',
     'question comment only when you genuinely cannot proceed without a human answer.',
-    ...assigneeLines(run),
     '',
     'When you are done, add a comment to the issue with the add_comment tool',
     `(issueId ${run.issueId}) describing what you did, and set the issue's status with`,
@@ -138,27 +137,10 @@ function frameIssueTask(run: RunForPrompt): string {
     '',
     'Read the issue for context, then carry out the task above with your tools. Add a',
     'question comment only when you genuinely cannot proceed without a human answer.',
-    ...assigneeLines(run),
     '',
     'When you are done, add a comment to the issue with the add_comment tool',
     `(issueId ${run.issueId}) describing what you did. Do not mention yourself.`,
   ].join('\n');
-}
-
-function assigneeLines(run: RunForPrompt): string[] {
-  if (run.assigneeUsername) {
-    return [
-      '',
-      'Whenever you comment on this issue, tag the responsible assignee',
-      `@${run.assigneeUsername} so they are notified.`,
-    ];
-  }
-  return [
-    '',
-    'This issue has no assignee. Before you comment, call get_project and read',
-    "the members' descriptions; tag the one member whose role best fits this work. If",
-    'none clearly fits, tag a project owner. Tag exactly one person.',
-  ];
 }
 
 // A run also starts when someone answers the agent's own comment without tagging it, and

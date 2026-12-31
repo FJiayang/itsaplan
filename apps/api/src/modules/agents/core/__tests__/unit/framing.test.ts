@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'bun:test';
 import {
   framePrompt,
+  peopleContext,
   projectPreamble,
   runModePreamble,
   type RunForPrompt,
@@ -76,6 +77,16 @@ describe('runModePreamble', () => {
   );
 });
 
+describe('peopleContext', () => {
+  it('names the assignee and how to mention them, without telling the agent to', () => {
+    const text = peopleContext({ ...run, assigneeName: 'Ann', assigneeUsername: 'ann' });
+    expect(text).toContain('## People');
+    expect(text).toContain('The issue is assigned to Ann (@ann), the person responsible for it.');
+    expect(text).toContain('To mention a person in a comment, write their @username.');
+    expect(text).not.toContain('Mention the assignee');
+  });
+});
+
 describe('framePrompt', () => {
   it('frames a document mention as a reply in its thread, with the thread for context', () => {
     const text = framePrompt({
@@ -121,8 +132,95 @@ describe('framePrompt', () => {
     const text = framePrompt(run);
     expect(text.startsWith(run.prompt)).toBe(true);
     expect(text).toContain('issueId 7');
-    expect(text).toContain('@ann');
     expect(text).not.toContain('comment on issue');
+  });
+
+  describe('on an issue', () => {
+    const forcedTagging = [
+      '@ann',
+      'Whenever you comment',
+      'tag the responsible assignee',
+      'This issue has no assignee',
+      'tag a project owner',
+      'Tag exactly one person',
+    ];
+    const named = { assigneeName: 'Ann', assigneeUsername: 'ann' };
+    const unassigned = { assigneeName: null, assigneeUsername: null };
+
+    it.each([
+      ['delegation', named],
+      ['delegation', unassigned],
+    ] as const)('leaves tagging out of a %s run, assignee %j', (trigger, assignee) => {
+      const text = framePrompt({ ...run, ...assignee, trigger, prompt: '' });
+      expect(text).toContain('Issue MKT-7 "Checkout" of your project has been delegated to you.');
+      expect(text).toContain('add_comment tool');
+      expect(text).toContain('issueId 7');
+      expect(text).toContain('update_issue tool. Do not mention yourself.');
+      for (const phrase of forcedTagging) expect(text).not.toContain(phrase);
+    });
+
+    it.each([
+      ['status', named],
+      ['event', named],
+      ['field', named],
+      ['field', unassigned],
+    ] as const)('leaves tagging out of a %s run, assignee %j', (trigger, assignee) => {
+      const prompt = 'Work item MKT-7: "Checkout" changed.\n\nReview it.';
+      const text = framePrompt({ ...run, ...assignee, trigger, prompt });
+      expect(text.startsWith(prompt)).toBe(true);
+      expect(text).toContain('add_comment tool');
+      expect(text).toContain('issueId 7');
+      expect(text).toContain('Do not mention yourself.');
+      for (const phrase of forcedTagging) expect(text).not.toContain(phrase);
+    });
+  });
+
+  it('frames a mention on an issue as a reply in its thread', () => {
+    const text = framePrompt({
+      ...run,
+      trigger: 'mention',
+      prompt: '@bot please check',
+      sourceActivityId: 55,
+      threadContext: 'Ann: Is this ready?',
+    });
+    expect(text).toContain('You were mentioned in a comment on issue MKT-7 "Checkout"');
+    expect(text).toContain('issueId 7, replyToId 55');
+    expect(text).toContain('Ann: Is this ready?');
+    expect(text).toContain('Do not mention yourself.');
+    expect(text.endsWith('@bot please check')).toBe(true);
+  });
+
+  it('frames a mention in an initiative as a reply in its thread', () => {
+    const text = framePrompt({
+      ...run,
+      trigger: 'mention',
+      prompt: '@bot summarize',
+      issueId: null,
+      issueIdentifier: null,
+      issueTitle: null,
+      initiativeId: 3,
+      initiativeTitle: 'Launch',
+      sourceActivityId: 8,
+    });
+    expect(text).toContain('"Launch" (initiativeId 3)');
+    expect(text).toContain('add_initiative_comment tool (initiativeId 3, replyToId 8)');
+    expect(text.endsWith('@bot summarize')).toBe(true);
+  });
+
+  it.each([
+    ['a field run', 'Review it.'],
+    ['a delegation', ''],
+  ])('puts the decisions before the task of %s after an approval', (_name, prompt) => {
+    const text = framePrompt({ ...run, trigger: 'approval', prompt, decisions: 'Ann approved.' });
+    expect(text.startsWith('Ann approved.\n\n')).toBe(true);
+    expect(text).toContain('add_comment tool');
+    expect(text).not.toContain('Tag exactly one person');
+    expect(text).not.toContain('tag the responsible assignee');
+  });
+
+  it('frames a schedule run as a task', () => {
+    const text = framePrompt({ ...run, trigger: 'schedule', prompt: 'Sort the backlog.' });
+    expect(text).toBe('Carry out the following task:\n\nSort the backlog.');
   });
 
   it('frames a status run the same way, with the task its prompt carries', () => {

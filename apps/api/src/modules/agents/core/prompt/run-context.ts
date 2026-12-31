@@ -39,9 +39,6 @@ export function peoplePreamble(people: RunPeople): string {
     lines.push(`Also mentioned: ${mentioned.map((h) => `@${h}`).join(', ')}.`);
   if (lines.length === 0) return '';
   lines.push('To mention a person in a comment, write their @username.');
-  if (people.assignee?.username) {
-    lines.push('Mention the assignee when you comment, so they hear what you did.');
-  }
   const heading = people.assignee || mentioned.length > 0 ? '## People' : '## Who asked';
   return [heading, ...lines, '', ''].join('\n');
 }
