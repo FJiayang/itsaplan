@@ -93,6 +93,10 @@ release-please reads it to pick the next version.
 Scope is the name of one app or package, none when the change spans several. Pick the type by what
 the change gives the user. Version bumps and release config traps: `docs/dev/releasing.md`.
 
+- The fork version (`<major>.<minor>.<patch>.<fork>`) is in `FORK_VERSION`, never in `package.json`.
+  Keep `FORK_VERSION`, `.github/workflows/fork-publish-images.yml` and `docs/dev/fork-versioning.md`
+  out of upstream PRs: `docs/dev/fork-versioning.md`.
+
 ## Gotchas
 
 - A new workspace member needs `COPY <path>/package.json ./<path>/` in every Dockerfile that
@@ -118,6 +122,7 @@ Read the doc for what your task touches:
 | imports                                       | `docs/dev/import-worker.md`, `docs/dev/{linear,trello,plane}-import.md` |
 | migrations in deploys, backups                | `docs/dev/deploy-stack.md`                                           |
 | commit types, versions, release config        | `docs/dev/releasing.md`                                              |
+| fork version bumps, upstream PR exclusion     | `docs/dev/fork-versioning.md`                                        |
 | self-hosting, Coolify, Railway, Helm          | `docs/self-hosting.md`, `docs/coolify.md`, `docs/railway.md`, `docs/helm.md` |
 | the runner, external agents, MCP results      | `docs/runner.md`, `docs/agent-endpoint.md`, `docs/mcp-results.md`    |
 
